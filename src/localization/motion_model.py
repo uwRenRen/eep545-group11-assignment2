@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python
 from __future__ import division
 from threading import Lock
@@ -32,154 +33,130 @@ class KinematicCarMotionModel:
         }
         if not set(kwargs).issubset(set(defaults)):
             raise ValueError("Invalid keyword argument provided")
-        # These next two lines set the instance attributes from the defaults and
-        # kwargs dictionaries. For example, the key "vel_std" becomes the
-        # instance attribute self.vel_std.
         self.__dict__.update(defaults)
         self.__dict__.update(kwargs)
 
         if car_length <= 0.0:
             raise ValueError(
-                "The model is only defined for defined for positive, non-zero car lengths"
+                "The model is only defined for a positive, non-zero car length"
             )
         self.car_length = car_length
 
     def compute_changes(self, states, controls, dt, delta_threshold=1e-2):
-        """Integrate the (deterministic) kinematic car model.
-
-        Given vectorized states and controls, compute the changes in state when
-        applying the control for duration dt.
-
-        If the absolute value of the applied delta is below delta_threshold,
-        round down to 0. We assume that the steering angle (and therefore the
-        orientation component of state) does not change in this case.
+        """Integrate the deterministic kinematic car model.
 
         Args:
-            states: np.array of states with shape M x 3
-            controls: np.array of controls with shape M x 2
+            states: np.array of shape (M, 3), containing x, y, theta
+            controls: np.array of shape (M, 2), containing velocity, steering
             dt (float): control duration
-            delta_threshold (float): steering angle threshold
+            delta_threshold (float): steering angle threshold in radians
 
         Returns:
-            M x 3 np.array, where the three columns are dx, dy, dtheta
+            np.array of shape (M, 3), containing dx, dy, dtheta
         """
         # BEGIN QUESTION 1.1
-        "*** REPLACE THIS LINE ***"
         deltas = np.zeros((len(states), 3))
 
         if dt == 0:
             return deltas
 
-        v = controls [:, 0]
+        v = controls[:, 0]
         steering = controls[:, 1]
         theta = states[:, 2]
         L = self.car_length
 
-        #Determines if the vehicle is turning based on array steering value higher than .1353
+        # Separate turning and approximately straight motion.
         turning_mask = np.abs(steering) >= delta_threshold
 
-
-        #based on the true or false return from turning_mask array, now will return only velocity, steering and theta values within array that contained a true return
         v_turn = v[turning_mask]
         steering_turn = steering[turning_mask]
         theta_turn = theta[turning_mask]
 
-        #now using provided formula calculating dx, dy and dtheta to eventually provide the final state
-        deltaTheta = (v_turn / L) * np.tan(steering_turn) * dt
-        deltaX = (L/np.tan(steering_turn)) * (np.sin(theta_turn + deltaTheta) - np.sin(theta_turn))
-        deltaY = (L/np.tan(steering_turn)) * (-np.cos(theta_turn + deltaTheta) + np.cos(theta_turn))
+        # Exact kinematic bicycle-model integration for turning particles.
+        delta_theta = (v_turn / L) * np.tan(steering_turn) * dt
+        delta_x = (L / np.tan(steering_turn)) * (
+            np.sin(theta_turn + delta_theta) - np.sin(theta_turn)
+        )
+        delta_y = (L / np.tan(steering_turn)) * (
+            -np.cos(theta_turn + delta_theta) + np.cos(theta_turn)
+        )
 
-        #store turning particle changes
-        deltas[turning_mask, 0] = deltaX
-        deltas[turning_mask, 1] = deltaY
-        deltas[turning_mask, 2] = deltaTheta
+        deltas[turning_mask, 0] = delta_x
+        deltas[turning_mask, 1] = delta_y
+        deltas[turning_mask, 2] = delta_theta
 
-        #if the vehicle is not turning just reverse the straight_mask values within array
+        # Straight-line approximation for small steering angles.
         straight_mask = ~turning_mask
         v_straight = v[straight_mask]
         theta_straight = theta[straight_mask]
 
-        # Calculate straight-line movement
-        deltaX = v_straight * np.cos(theta_straight) * dt
-        deltaY = v_straight * np.sin(theta_straight) * dt
+        deltas[straight_mask, 0] = v_straight * np.cos(theta_straight) * dt
+        deltas[straight_mask, 1] = v_straight * np.sin(theta_straight) * dt
 
-        # Store straight-driving particle changes
-        deltas[straight_mask, 0] = deltaX
-        deltas[straight_mask, 1] = deltaY
-            
-        
         return deltas
         # END QUESTION 1.1
 
     def apply_motion_model(self, states, vel, delta, dt):
-        """Propagate states through the noisy kinematic car motion model.
+        """Propagate particles using noisy velocity, steering, and state changes.
 
-        Given the nominal control (vel, delta), sample M noisy controls.
-        Then, compute the changes in state with the noisy controls.
-        Finally, add noise to the resulting states.
-
-        NOTE: This function does not have a return value: your implementation
-        should modify the states argument in-place with the updated states.
-
-        >>> states = np.ones((3, 2))
-        >>> states[2, :] = np.arange(2)  #  modifies the row at index 2
-        >>> a = np.array([[1, 2], [3, 4], [5, 6]])
-        >>> states[:] = a + a            # modifies states; note the [:]
+        This method updates states in-place.
 
         Args:
-            states: np.array of states with shape M x 3
+            states: np.array of states with shape (M, 3)
             vel (float): nominal control velocity
             delta (float): nominal control steering angle
             dt (float): control duration
         """
         n_particles = states.shape[0]
-        noisyControls = np.zeros((len(states), 2))
 
-        # Hint: you may find the np.random.normal function useful
+        # Do not propagate particles for zero, negative, or invalid time steps.
+        if not np.isfinite(dt) or dt <= 0:
+            return
+
+        noisyControls = np.zeros((n_particles, 2))
+
         # BEGIN QUESTION 1.2
-        # A bunch of gaussian normalization
         noisyV = np.random.normal(vel, self.vel_std, size=n_particles)
         noisySteering = np.random.normal(delta, self.delta_std, size=n_particles)
         noisyControls[:, 0] = noisyV
         noisyControls[:, 1] = noisySteering
 
         noisyStateChange = self.compute_changes(states, noisyControls, dt)
-        deviations = [self.x_std, self.y_std, self.theta_std]
-        stateChange = np.random.normal(noisyStateChange, deviations)
-        states[:] = np.add(states, stateChange)
-        #Put al thetas from (-pi to pi]
-        states[:, 2] = np.pi - np.mod(np.pi - states[:, 2], 2 * np.pi)
 
+        # Experimental time-dependent process noise.
+        # The configured std values are interpreted at a 0.02 s reference step.
+        reference_dt = 0.02
+        noise_scale = np.sqrt(dt / reference_dt)
+        deviations = np.array([
+            self.x_std,
+            self.y_std,
+            self.theta_std,
+        ]) * noise_scale
+
+        stateChange = np.random.normal(noisyStateChange, deviations)
+        states[:] = states + stateChange
+
+        # Keep all headings in (-pi, pi].
+        states[:, 2] = np.pi - np.mod(np.pi - states[:, 2], 2 * np.pi)
         # END QUESTION 1.2
 
 
 class KinematicCarMotionModelROS:
-    """A ROS subscriber that applies the kinematic car motion model.
+    """A ROS subscriber that applies the motion model to particles.
 
-    This applies the motion model to the particles whenever it receives a
-    message from the control topic. Each particle represents a state (pose).
-
-    These implementation details can be safely ignored, although you're welcome
-    to continue reading to better understand how the entire state estimation
-    pipeline is connected.
+    The model processes VESC motor and steering messages and updates the
+    shared particle array in place while holding the shared state lock.
     """
 
     def __init__(self, particles, noise_params=None, state_lock=None, **kwargs):
-        """Initialize the kinematic car model ROS subscriber.
+        """Initialize the ROS motion-model wrapper.
 
         Args:
-            particles: the particles to update in-place
+            particles: particles to update in place
             noise_params: a dictionary of parameters for the motion model
-            state_lock: guarding access to the particles during update,
-                since it is shared with other processes
-            **kwargs: must include
-                motor_state_topic (str):
-                servo_state_topic (str):
-                speed_to_erpm_offset (str): Offset conversion param from rpm to speed
-                speed_to_erpm_gain (float): Gain conversion param from rpm to speed
-                steering_to_servo_offset (float): Offset conversion param from servo position to steering angle
-                steering_to_servo_gain (float): Gain conversion param from servo position to steering angle
-                car_length (float)
+            state_lock: synchronization lock for the shared particles
+            **kwargs: must include speed/steering conversion parameters
+                      and car_length
         """
         self.particles = particles
         required_keyword_args = {
@@ -191,7 +168,6 @@ class KinematicCarMotionModelROS:
         }
         if not required_keyword_args.issubset(set(kwargs)):
             raise ValueError("Missing required keyword argument")
-        # This sets the instance attributes from the kwargs dictionary.
         self.__dict__.update(kwargs)
 
         self.state_lock = state_lock or Lock()
@@ -215,25 +191,12 @@ class KinematicCarMotionModelROS:
         self.initialized = True
 
     def servo_callback(self, msg):
-        """Cache the most recent servo position command.
-
-        This command is used by motion_callback to compute the steering angle.
-
-        Args:
-            msg: a std_msgs/Float64 servo message
-        """
+        """Cache the most recent servo position command."""
         self.last_servo_cmd = msg.data
 
     def motion_callback(self, msg):
-        """Apply the motion model to self.particles.
-
-        Convert raw VESC message to vel and delta controls.
-
-        Args:
-            msg: a vesc_msgs/VescStateStamped message
-        """
+        """Convert VESC readings to velocity and steering and update particles."""
         if self.last_servo_cmd is None:
-            # We haven't received any servo command, can't apply motion model
             rospy.logwarn_throttle(5, "No servo command received")
             return
 
@@ -242,10 +205,12 @@ class KinematicCarMotionModelROS:
             self.last_vesc_stamp = msg.header.stamp
             return
 
+        # Keep the last timestamp current even before pose initialization.
+        # This prevents an abnormally large dt on the first initialized update.
         if not self.initialized:
+            self.last_vesc_stamp = msg.header.stamp
             return
-        # Convert raw msgs to controls
-        # Note that control = (raw_msg_val - offset_param) / gain_param
+
         curr_speed = (
             msg.state.speed - self.speed_to_erpm_offset
         ) / self.speed_to_erpm_gain
@@ -256,15 +221,7 @@ class KinematicCarMotionModelROS:
 
         dt = (msg.header.stamp - self.last_vesc_stamp).to_sec()
 
-        # Acquire the lock that synchronizes access to the particles. This is
-        # necessary because self.particles is shared by the other particle
-        # filter classes.
-        #
-        # The with statement automatically acquires and releases the lock.
-        # See the Python documentation for more information:
-        # https://docs.python.org/3/library/threading.html#using-locks-conditions-and-semaphores-in-the-with-statement
         with self.state_lock:
-            # Propagate particles with the motion model
             self.motion_model.apply_motion_model(
                 self.particles, curr_speed, curr_steering_angle, dt
             )
