@@ -1,11 +1,11 @@
 # Parameters for your particle filter
 
 motion_params:
-  vel_std:    0.05
-  delta_std:  0.1
-  x_std:      0.04
+  vel_std:    0.1  
+  delta_std:  0.01
+  x_std:      0.02
   y_std:      0.01
-  theta_std:  0.04
+  theta_std:  0.02
 
 sensor_params:
   hit_std:    3.0
